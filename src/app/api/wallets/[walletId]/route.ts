@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getWallet } from "@/lib/circle";
+import { getWallet, getWalletBalances } from "@/lib/circle";
 
 /**
  * GET /api/wallets/[walletId]
@@ -19,16 +19,22 @@ export async function GET(
       );
     }
 
-    const result = await getWallet(walletId);
+    const [walletResult, balancesResult] = await Promise.all([
+      getWallet(walletId),
+      getWalletBalances(walletId),
+    ]);
 
-    if (result.error) {
+    if (walletResult.error) {
       return NextResponse.json(
-        { error: result.error.message },
+        { error: walletResult.error.message },
         { status: 404 }
       );
     }
 
-    return NextResponse.json({ wallet: result.data?.wallet });
+    return NextResponse.json({
+      wallet: walletResult.data?.wallet,
+      tokenBalances: balancesResult.data?.tokenBalances ?? [],
+    });
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Internal server error";

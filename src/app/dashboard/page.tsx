@@ -8,7 +8,7 @@ interface Transfer {
   id: string;
   sourceWalletId: string;
   destinationAddress: string;
-  amount: { amount: string; currency: string };
+  amounts: string[];
   state: "PENDING" | "COMPLETE" | "FAILED";
   transactionHash?: string;
   createDate: string;
@@ -74,8 +74,8 @@ export default function DashboardPage() {
         fetchTransfers(id),
       ]);
 
-      const usdcBalance = walletData.balances?.find(
-        (b: { currency: string }) => b.currency === "USD"
+      const usdcBalance = walletData.tokenBalances?.find(
+        (b: { token: { symbol: string } }) => b.token.symbol === "USDC"
       );
       setBalance(usdcBalance?.amount ?? "0");
       setTransfers(transferList);
@@ -419,7 +419,7 @@ export default function DashboardPage() {
                     </div>
                     <div className="ml-4 text-right">
                       <p className="font-medium text-white">
-                        -{t.amount.amount} USDC
+                        -{t.amounts[0]} USDC
                       </p>
                       <p className={`text-xs ${stateColor(t.state)}`}>
                         {t.state}

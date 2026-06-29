@@ -1,22 +1,46 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
-// Mock crypto.randomUUID
+// Mock crypto with randomUUID and subtle
 vi.stubGlobal("crypto", {
   randomUUID: () => "test-uuid-456",
+  subtle: {
+    importKey: () => Promise.resolve("mock-key"),
+    encrypt: () => {
+      const buf = new ArrayBuffer(16);
+      const view = new Uint8Array(buf);
+      view[0] = 0xAB;
+      return Promise.resolve(buf);
+    },
+  },
 });
 
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
 describe("Transfer validation (lib/circle)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    // Reset entity public key cache so it fetches fresh each test
+    const { resetEntityPublicKeyCache } = await import("../src/lib/circle");
+    resetEntityPublicKeyCache();
     process.env.CIRCLE_API_KEY = "test-api-key";
-    process.env.CHAIN = "ARC-TEST";
+    process.env.CIRCLE_ENTITY_SECRET = "test-entity-secret";
+    process.env.CHAIN = "ARC-TESTNET";
   });
 
-  it("sends correct transfer request to Circle API", async () => {
+  it("sends correct transfer request to W3S Developer Transfers API", async () => {
+    // Mock: entity public key endpoint (called by encryptEntitySecret)
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          publicKey:
+            "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
+        },
+      }),
+    });
+    // Mock: actual transfer API call
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
@@ -25,7 +49,8 @@ describe("Transfer validation (lib/circle)", () => {
             id: "transfer-001",
             sourceWalletId: "wallet-sender",
             destinationAddress: "0xrecipient123",
-            amount: { amount: "10.00", currency: "USD" },
+            amounts: ["10.00"],
+            tokenId: "usdc-token-uuid-123",
             state: "PENDING",
             transactionHash: "0xtxhash",
             createDate: new Date().toISOString(),
@@ -39,11 +64,15 @@ describe("Transfer validation (lib/circle)", () => {
       sourceWalletId: "wallet-sender",
       destinationAddress: "0xrecipient123",
       amount: "10.00",
+      tokenId: "usdc-token-uuid-123",
     });
 
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    const [url, options] = mockFetch.mock.calls[0];
-    expect(url).toBe("https://api.circle.com/v1/transfers");
+    // Verify: 2 fetches (entity public key + transfer)
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    const [url, options] = mockFetch.mock.calls[1];
+    expect(url).toBe(
+      "https://api.circle.com/v1/w3s/developer/transactions/transfer"
+    );
     expect(options.method).toBe("POST");
     expect(options.headers.Authorization).toBe("Bearer test-api-key");
 
@@ -54,15 +83,17 @@ describe("Transfer validation (lib/circle)", () => {
       type: "ADDRESS",
       address: "0xrecipient123",
     });
-    expect(body.amount).toEqual({ amount: "10.00", currency: "USD" });
-    expect(body.tokenId).toBe("USDC");
+    expect(body.amounts).toEqual(["10.00"]);
+    expect(body.tokenId).toBe("usdc-token-uuid-123");
+    expect(body.entitySecretCiphertext).toBeTruthy();
+    // Should NOT have a currency field
+    expect(body.amount).toBeUndefined();
 
     expect(result.data?.transfer.id).toBe("transfer-001");
     expect(result.data?.transfer.state).toBe("PENDING");
   });
 
   it("rejects amount <= 0 (validation in API route handler)", async () => {
-    // We test the route handler validation logic directly
     const { POST } = await import("../src/app/api/transfers/route");
 
     // Amount = 0
@@ -96,7 +127,24 @@ describe("Transfer validation (lib/circle)", () => {
     expect(jsonNeg.error).toBe("amount must be greater than 0");
   });
 
-  it("rejects same sender and recipient", async () => {
+  it("rejects same sender and recipient (address-based check)", async () => {
+    // Mock getWallet call (used by route handler to resolve wallet address)
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          wallet: {
+            id: "wallet-a",
+            address: "0xabcdef123456",
+            blockchain: "ARC-TESTNET",
+            state: "LIVE",
+            walletSetId: "wset-1",
+            custodyType: "DEVELOPER_CONTROLLED",
+          },
+        },
+      }),
+    });
+
     const { POST } = await import("../src/app/api/transfers/route");
 
     const req = new NextRequest("http://localhost/api/transfers", {
@@ -104,7 +152,7 @@ describe("Transfer validation (lib/circle)", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         sourceWalletId: "wallet-a",
-        destinationAddress: "wallet-a",
+        destinationAddress: "0xabcdef123456",
         amount: "10",
       }),
     });
@@ -149,6 +197,17 @@ describe("Transfer validation (lib/circle)", () => {
   });
 
   it("handles Circle API error response", async () => {
+    // Mock: entity public key endpoint (called by encryptEntitySecret)
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          publicKey:
+            "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
+        },
+      }),
+    });
+    // Mock: transfer API fails
     mockFetch.mockResolvedValueOnce({
       ok: false,
       json: async () => ({
@@ -161,6 +220,7 @@ describe("Transfer validation (lib/circle)", () => {
       sourceWalletId: "wallet-sender",
       destinationAddress: "0xrecipient",
       amount: "999999",
+      tokenId: "usdc-token-uuid-123",
     });
 
     expect(result.error?.message).toBe("Insufficient balance");

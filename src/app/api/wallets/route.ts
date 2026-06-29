@@ -1,21 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createWallet, testConnection } from "@/lib/circle";
+import { createWallet } from "@/lib/circle";
 
 /**
  * POST /api/wallets
- * Create a new USDC wallet on Arc testnet.
+ * Create a new USDC wallet on the configured chain (e.g. ARC-TESTNET).
  */
 export async function POST(request: NextRequest) {
   try {
-    // First test the connection
-    const connected = await testConnection();
-    if (!connected) {
-      return NextResponse.json(
-        { error: "Failed to connect to Circle API. Check your API key." },
-        { status: 503 }
-      );
-    }
-
     let walletSetId: string | undefined;
     try {
       const body = await request.json();

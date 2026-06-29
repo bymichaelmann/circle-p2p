@@ -8,7 +8,7 @@ interface Transfer {
   id: string;
   sourceWalletId: string;
   destinationAddress: string;
-  amount: { amount: string; currency: string };
+  amounts: string[];
   state: "PENDING" | "COMPLETE" | "FAILED";
   transactionHash?: string;
   createDate: string;
@@ -183,7 +183,7 @@ export default function HistoryPage() {
                     {shortId(t.destinationAddress)}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 font-medium text-white">
-                    {t.amount.amount} USDC
+                    {t.amounts[0]} USDC
                   </td>
                   <td className="px-4 py-3">
                     <span

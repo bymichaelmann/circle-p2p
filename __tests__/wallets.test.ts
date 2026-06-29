@@ -1,8 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Mock crypto.randomUUID
+// Mock crypto with randomUUID and subtle
 vi.stubGlobal("crypto", {
   randomUUID: () => "test-uuid-123",
+  subtle: {
+    importKey: () => Promise.resolve("mock-key"),
+    encrypt: () => {
+      const buf = new ArrayBuffer(16);
+      const view = new Uint8Array(buf);
+      view[0] = 0xAB;
+      return Promise.resolve(buf);
+    },
+  },
 });
 
 // We import the module under test after mocking fetch
@@ -10,13 +19,28 @@ const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
 describe("Wallet creation (lib/circle)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    // Reset entity public key cache so it fetches fresh each test
+    const { resetEntityPublicKeyCache } = await import("../src/lib/circle");
+    resetEntityPublicKeyCache();
     process.env.CIRCLE_API_KEY = "test-api-key";
-    process.env.CHAIN = "ARC-TEST";
+    process.env.CIRCLE_ENTITY_SECRET = "test-entity-secret";
+    process.env.CHAIN = "ARC-TESTNET";
   });
 
-  it("sends correct request shape to Circle API", async () => {
+  it("sends correct request shape to W3S Developer Wallets API", async () => {
+    // Mock: entity public key endpoint (called by encryptEntitySecret)
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          publicKey:
+            "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvTk6LfGX7eGQz3v0JzC6\n-----END PUBLIC KEY-----",
+        },
+      }),
+    });
+    // Mock: actual wallet creation API call
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
@@ -24,11 +48,10 @@ describe("Wallet creation (lib/circle)", () => {
           wallet: {
             id: "wallet-abc-123",
             address: "0x1234567890abcdef",
-            blockchain: "ARC-TEST",
+            blockchain: "ARC-TESTNET",
             state: "LIVE",
-            balances: [{ amount: "0", currency: "USD", chain: "ARC-TEST" }],
             walletSetId: "wset-1",
-            custodyType: "SELF_CUSTODY",
+            custodyType: "DEVELOPER_CONTROLLED",
           },
         },
       }),
@@ -37,30 +60,25 @@ describe("Wallet creation (lib/circle)", () => {
     const { createWallet } = await import("../src/lib/circle");
     const result = await createWallet();
 
-    // Verify the fetch call
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    // Verify: 2 fetches (entity public key + wallet creation)
+    expect(mockFetch).toHaveBeenCalledTimes(2);
 
-    const [url, options] = mockFetch.mock.calls[0];
-    expect(url).toBe("https://api.circle.com/v1/wallets");
-
-    // Check method
+    const [url, options] = mockFetch.mock.calls[1];
+    expect(url).toBe("https://api.circle.com/v1/w3s/developer/wallets");
     expect(options.method).toBe("POST");
-
-    // Check headers
     expect(options.headers.Authorization).toBe("Bearer test-api-key");
     expect(options.headers["Content-Type"]).toBe("application/json");
 
-    // Parse and check body shape
     const body = JSON.parse(options.body);
     expect(body).toHaveProperty("idempotencyKey");
     expect(body.idempotencyKey).toBe("test-uuid-123");
-    expect(body.blockchains).toEqual(["ARC-TEST"]);
+    expect(body.blockchains).toEqual(["ARC-TESTNET"]);
     expect(body.count).toBe(1);
+    expect(body.entitySecretCiphertext).toBeTruthy();
 
-    // Verify response
     expect(result.data?.wallet.id).toBe("wallet-abc-123");
     expect(result.data?.wallet.address).toBe("0x1234567890abcdef");
-    expect(result.data?.wallet.blockchain).toBe("ARC-TEST");
+    expect(result.data?.wallet.blockchain).toBe("ARC-TESTNET");
   });
 
   it("includes walletSetId when provided", async () => {
@@ -68,14 +86,23 @@ describe("Wallet creation (lib/circle)", () => {
       ok: true,
       json: async () => ({
         data: {
+          publicKey:
+            "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
+        },
+      }),
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
           wallet: {
             id: "wallet-xyz",
             address: "0xabc",
-            blockchain: "ARC-TEST",
+            blockchain: "ARC-TESTNET",
             state: "LIVE",
             balances: [],
             walletSetId: "custom-wset",
-            custodyType: "SELF_CUSTODY",
+            custodyType: "DEVELOPER_CONTROLLED",
           },
         },
       }),
@@ -84,12 +111,23 @@ describe("Wallet creation (lib/circle)", () => {
     const { createWallet } = await import("../src/lib/circle");
     await createWallet("custom-wset");
 
-    const [, options] = mockFetch.mock.calls[0];
+    const [, options] = mockFetch.mock.calls[1];
     const body = JSON.parse(options.body);
     expect(body.walletSetId).toBe("custom-wset");
   });
 
   it("handles API errors gracefully", async () => {
+    // First fetch (entity public key) succeeds
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          publicKey:
+            "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
+        },
+      }),
+    });
+    // Second fetch (wallet creation) fails
     mockFetch.mockResolvedValueOnce({
       ok: false,
       json: async () => ({

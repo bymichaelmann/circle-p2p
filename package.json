@@ -2,6 +2,7 @@
   "name": "circle-p2p",
   "version": "1.0.0",
   "private": true,
+"author": "Michael Mann <michaelmann@disroot.org>",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

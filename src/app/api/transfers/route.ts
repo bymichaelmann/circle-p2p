@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createTransfer, listTransfers } from "@/lib/circle";
+import { createTransfer, listTransfers, getWallet } from "@/lib/circle";
 
 /**
  * POST /api/transfers
@@ -11,6 +11,7 @@ export async function POST(request: NextRequest) {
       sourceWalletId?: string;
       destinationAddress?: string;
       amount?: string;
+      tokenId?: string;
     };
 
     try {
@@ -22,7 +23,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { sourceWalletId, destinationAddress, amount } = body;
+    const { sourceWalletId, destinationAddress, amount, tokenId } = body;
 
     // ---- Validation ----
 
@@ -55,7 +56,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (sourceWalletId.toLowerCase() === destinationAddress.toLowerCase()) {
+    // Resolve the source wallet's blockchain address to prevent sending to self
+    const walletResult = await getWallet(sourceWalletId);
+    if (walletResult.error) {
+      return NextResponse.json(
+        { error: `Source wallet not found: ${walletResult.error.message}` },
+        { status: 404 }
+      );
+    }
+    const sourceAddress = walletResult.data?.wallet?.address;
+    if (
+      sourceAddress &&
+      sourceAddress.toLowerCase() === destinationAddress.toLowerCase()
+    ) {
       return NextResponse.json(
         { error: "Sender and recipient must be different wallets" },
         { status: 400 }
@@ -68,6 +81,7 @@ export async function POST(request: NextRequest) {
       sourceWalletId,
       destinationAddress,
       amount,
+      tokenId: tokenId || "",
     });
 
     if (result.error) {
