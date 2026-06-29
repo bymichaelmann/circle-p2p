@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { NextRequest } from "next/server";
 
 // Mock crypto with randomUUID and subtle
 vi.stubGlobal("crypto", {
@@ -149,5 +150,163 @@ describe("Wallet creation (lib/circle)", () => {
     await expect(createWallet()).rejects.toThrow(
       "CIRCLE_API_KEY environment variable is not set"
     );
+  });
+});
+
+describe("getWalletBalances() in src/lib/circle", () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const { resetEntityPublicKeyCache } = await import("../src/lib/circle");
+    resetEntityPublicKeyCache();
+    process.env.CIRCLE_API_KEY = "test-api-key";
+    process.env.CIRCLE_ENTITY_SECRET = "test-entity-secret";
+    process.env.CHAIN = "ARC-TESTNET";
+  });
+
+  it("calls balances endpoint with correct URL and auth headers", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          tokenBalances: [
+            {
+              amount: "1000000",
+              token: {
+                id: "usdc-id",
+                name: "USD Coin",
+                symbol: "USDC",
+                decimals: 6,
+                blockchain: "ARC-TESTNET",
+              },
+            },
+          ],
+        },
+      }),
+    });
+
+    const { getWalletBalances } = await import("../src/lib/circle");
+    const result = await getWalletBalances("wallet-abc");
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, options] = mockFetch.mock.calls[0];
+    expect(url).toBe(
+      "https://api.circle.com/v1/w3s/wallets/wallet-abc/balances"
+    );
+    expect(options.method).toBe("GET");
+    expect(options.headers.Authorization).toBe("Bearer test-api-key");
+
+    expect(result.data?.tokenBalances[0].token.symbol).toBe("USDC");
+  });
+});
+
+describe("GET /api/wallets/[walletId] route handler", () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    process.env.CIRCLE_API_KEY = "test-api-key";
+    process.env.CIRCLE_ENTITY_SECRET = "test-entity-secret";
+    process.env.CHAIN = "ARC-TESTNET";
+  });
+
+  it("successfully returns both wallet and tokenBalances", async () => {
+    // Mock getWallet response
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          wallet: {
+            id: "wallet-abc-123",
+            address: "0x1234567890abcdef",
+            blockchain: "ARC-TESTNET",
+            state: "LIVE",
+            walletSetId: "wset-1",
+            custodyType: "DEVELOPER_CONTROLLED",
+          },
+        },
+      }),
+    });
+    // Mock getWalletBalances response
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          tokenBalances: [
+            {
+              amount: "1000000",
+              token: {
+                id: "usdc-id",
+                name: "USD Coin",
+                symbol: "USDC",
+                decimals: 6,
+                blockchain: "ARC-TESTNET",
+              },
+            },
+          ],
+        },
+      }),
+    });
+
+    const { GET } = await import(
+      "../src/app/api/wallets/[walletId]/route"
+    );
+
+    const req = new NextRequest(
+      "http://localhost/api/wallets/wallet-abc"
+    );
+    const response = await GET(req, {
+      params: { walletId: "wallet-abc" },
+    });
+    const json = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(json.wallet.id).toBe("wallet-abc-123");
+    expect(json.tokenBalances).toBeInstanceOf(Array);
+    expect(json.tokenBalances[0].token.symbol).toBe("USDC");
+  });
+
+  it("returns 400 for invalid walletId (short)", async () => {
+    const { GET } = await import(
+      "../src/app/api/wallets/[walletId]/route"
+    );
+
+    const req = new NextRequest(
+      "http://localhost/api/wallets/short"
+    );
+    const response = await GET(req, {
+      params: { walletId: "short" },
+    });
+    const json = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(json.error).toBe("Invalid wallet ID");
+  });
+
+  it("returns 404 when wallet not found", async () => {
+    // Mock getWallet returning error
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({
+        error: { code: 404, message: "Wallet not found" },
+      }),
+    });
+    // Mock getWalletBalances (unused since Promise.all but needs to resolve)
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: { tokenBalances: [] } }),
+    });
+
+    const { GET } = await import(
+      "../src/app/api/wallets/[walletId]/route"
+    );
+
+    const req = new NextRequest(
+      "http://localhost/api/wallets/wallet-abc"
+    );
+    const response = await GET(req, {
+      params: { walletId: "wallet-abc" },
+    });
+    const json = await response.json();
+
+    expect(response.status).toBe(404);
+    expect(json.error).toBe("Wallet not found");
   });
 });

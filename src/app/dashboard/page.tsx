@@ -40,7 +40,7 @@ export default function DashboardPage() {
       const res = await fetch(`/api/wallets/${id}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to fetch wallet");
-      return json.wallet;
+      return json;
     } catch (err) {
       throw err;
     }
@@ -69,19 +69,20 @@ export default function DashboardPage() {
 
     setLoading(true);
     try {
-      const [walletData, transferList] = await Promise.all([
+      const [response, transferList] = await Promise.all([
         fetchWallet(id),
         fetchTransfers(id),
       ]);
 
-      const usdcBalance = walletData.tokenBalances?.find(
+      const { wallet, tokenBalances } = response;
+      const usdcBalance = tokenBalances?.find(
         (b: { token: { symbol: string } }) => b.token.symbol === "USDC"
       );
       setBalance(usdcBalance?.amount ?? "0");
       setTransfers(transferList);
-      localStorage.setItem("walletAddress", walletData.address);
-      localStorage.setItem("walletData", JSON.stringify(walletData));
-      setWalletAddress(walletData.address);
+      localStorage.setItem("walletAddress", wallet.address);
+      localStorage.setItem("walletData", JSON.stringify(wallet));
+      setWalletAddress(wallet.address);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to load wallet data"
